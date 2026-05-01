@@ -1,0 +1,1288 @@
+{
+  "name": "BESS Signal Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "# BESS Signal Pipeline\n\n**What this does:** every Monday 06:00 UTC, pulls the NESO TEC register, finds new BESS projects with COD between 2027 and 2035, hands developers off to Clay for enrichment + AI news research, takes back what Clay produces, confirms each via TED tenders, scores deterministically, and routes Tier 1 / Tier 2 / Tier 3 to Slack with paste-ready cold-pitch hooks. Every signal logged to Supabase keyed by `signal_id` for attribution.\n\n**Triggers:** Cron (Mon 06:00 UTC) \u00b7 Manual (live NESO) \u00b7 Demo Override (4 hardcoded devs) \u00b7 Clay Webhook (return path)\n\n**System split:**\n\u2022 n8n = orchestration (fetch, filter, score, route, send, log)\n\u2022 Clay = enrichment (domain, LinkedIn, AI news research, AI hook generation)\n\u2022 Supabase = state + audit log\n\u2022 Slack = output\n\n**Native nodes:** Supabase (writes), Extract From File (CSV), Webhook trigger\n**HTTP (no native option):** NESO datapackage, CSV download, TED API, Clay outbound, Slack incoming webhook",
+        "height": 444,
+        "width": 980,
+        "color": 5
+      },
+      "id": "1",
+      "name": "Section: Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        112,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Stage 1 + 2 \u2014 Source + Snapshot\n\nResolve the CSV path from NESO's datapackage JSON, download as binary, parse with native Extract From File node, alias-map column headers (Generator Name vs Customer Name), dedupe by project_id, convert NESO's DD/MM/YYYY to ISO YYYY-MM-DD, prefer Cumulative Total Capacity over MW Connected. Insert each row into Supabase `tec_snapshots` (native node \u2014 fires once per row, ~30-60s for ~2080 rows). Then call `diff_latest_against_previous` RPC to find what's new this week.",
+        "height": 276,
+        "width": 1272,
+        "color": 7
+      },
+      "id": "2",
+      "name": "Section: Stage 1 + 2 \u2014 Source + Snapshot",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Stage 3 \u2014 Filter\n\nKeep `plant_type` matching `/battery|storage|BESS/i` AND `connection_date` in [2027-01-01, 2035-12-31]. Pure keyword matching. Deterministic. No LLM here \u2014 the AI judgment lives in Clay (Stage 4 enrichment), not in n8n routing.",
+        "height": 488,
+        "width": 540,
+        "color": 7
+      },
+      "id": "3",
+      "name": "Section: Stage 3 \u2014 Filter (BESS + COD window)",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Stage 4 \u2014 Enrich (Clay)\n\nCap at 10 developers per run; queue overflow into Supabase `enrichment_queue` (native node).\n\nPOST each in-batch dev to Clay's `BESS_developers` table. Clay then runs (asynchronously, ~30-90s):\n\u2022 Domain enrichment (waterfall) + AI fallback\n\u2022 LinkedIn URL enrichment\n\u2022 **AI news research** (Claygent + JSON Schema) \u2014 finds real UK BESS articles, writes the cold-pitch outreach hook\n\nClay POSTs enriched row back to n8n's webhook trigger \u2192 Stage 5.",
+        "height": 492,
+        "width": 524,
+        "color": 6
+      },
+      "id": "4",
+      "name": "Section: Stage 4 \u2014 Enrich (Clay)",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        800,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Stage 5 \u2014 Confirm\n\nClay POSTs an enriched row \u2192 this stage fires. Runs:\n\u2022 **TED tender search** (HTTP, no native node) \u2014 queries EU public tenders by developer name + BESS CPV codes\n\u2022 **News data already on the row** \u2014 Clay's Claygent column did the research; we just read `news_count`, `news_hook`, `news_articles` off the payload\n\nScore deterministically: +2 per TED hit, +1 per news article. Total = `confirmation_score`. The `safeRead()` wrapper handles cases where Clay returned 0 articles or TED was empty.",
+        "height": 364,
+        "width": 712,
+        "color": 7
+      },
+      "id": "5",
+      "name": "Section: Stage 5 \u2014 Confirm (TED + News, parallel)",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        1264
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Stage 6 + 7 + 8 \u2014 Route, Slack, Log\n\n**Switch routes 3 ways (Switch v3, first-match):**\n\u2022 Tier 1 \u2014 `news_count >= 2 OR (ted_count >= 1 AND news_count >= 1)` \u2014 strong signal, 24h action\n\u2022 Tier 2 \u2014 `confirmation_score >= 1` \u2014 single-source confirmation, sequence touch\n\u2022 Tier 3 \u2014 `developer not blank AND mw > 0` \u2014 TEC-only, pre-market first-mover (cold pitch composed in n8n from TEC data alone)\n(Implicit drop only if developer or mw is missing \u2014 shouldn't happen for valid data.)\n\nEach tier builds a Slack Block Kit message with the AI-generated outreach hook (Tier 1/2) or n8n-composed BMS-vendor template (Tier 3), plus direct buttons to NESO record search, news articles, Companies House. Posts to `#signal-detection` via Slack incoming webhook. Logs to Supabase `fired_signals` with auto-generated `signal_id` UUID for attribution.",
+        "height": 1116,
+        "width": 936,
+        "color": 4
+      },
+      "id": "6",
+      "name": "Section: Stage 6 + 7 + 8 \u2014 Route + Output + Log",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        1680
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "10",
+      "name": "Cron Trigger (Mondays 06:00 UTC)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        304,
+        192
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "11",
+      "name": "Manual Trigger (demo)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        528,
+        192
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "12",
+      "name": "Demo Override (hardcoded devs)",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        752,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "clay-bess-enriched",
+        "options": {},
+        "responseMode": "onReceived"
+      },
+      "id": "13",
+      "name": "Clay Webhook (enriched return)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        304,
+        1424
+      ],
+      "webhookId": "REPLACE_WITH_YOUR_WEBHOOK_ID"
+    },
+    {
+      "parameters": {
+        "url": "https://api.neso.energy/api/3/action/datapackage_show?id=transmission-entry-capacity-tec-register",
+        "options": {}
+      },
+      "id": "20",
+      "name": "Resolve TEC datapackage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        304,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find the CSV resource in the NESO datapackage response.\n// NESO uses Frictionless Data Package convention: URL lives under `path`, not `url`.\nconst body = $input.first().json;\nconst result = body.result || body;\nconst resources = (result && (result.resources || [])) || [];\nconst csv = resources.find(r => (r.format || '').toLowerCase() === 'csv') || resources[0];\nconst csv_url = csv && (csv.url || csv.path);\nif (!csv_url) {\n  throw new Error('No CSV resource found in NESO datapackage response.');\n}\nreturn [{ json: { csv_url, resource_id: csv.id || null, fetched_at: new Date().toISOString() } }];"
+      },
+      "id": "21",
+      "name": "Pick latest CSV resource",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.csv_url }}",
+        "options": {}
+      },
+      "id": "22",
+      "name": "Download TEC CSV (binary)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        752,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "23",
+      "name": "Extract From File (CSV)",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        960,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Defensive column mapper. NESO uses both `Generator Name` and `Customer Name`\n// for developer; `Cumulative Total Capacity (MW)` for true project size (not\n// `MW Connected` which is currently-connected, often 0 for scoping-stage rows).\n// DEDUPE within a single pull: NESO CSV occasionally lists same project_id\n// twice (multi-stage agreements). Last occurrence wins.\n// Date conversion: NESO uses DD/MM/YYYY; Postgres expects ISO YYYY-MM-DD.\n\nconst aliases = {\n  project_id:      ['project id', 'tec id', 'tec project id', 'connection id', 'reference', 'id'],\n  developer:       ['generator name', 'customer name', 'developer', 'company name', 'connection name'],\n  plant_type:      ['plant type', 'fuel type', 'project type', 'technology', 'asset type'],\n  mw:              ['cumulative total capacity (mw)', 'capacity (mw)', 'total mw connected', 'mw connected', 'mw', 'connection capacity'],\n  connection_date: ['mw effective from', 'connection date', 'cod', 'commercial operations date', 'agreed connection date'],\n  status:          ['status', 'project status', 'connection status', 'agreement status']\n};\n\nfunction lookup(rowKeys, canonical) {\n  for (const a of aliases[canonical]) {\n    const key = rowKeys.find(k => k.toLowerCase() === a);\n    if (key) return key;\n  }\n  return null;\n}\n\nfunction toIsoDate(s) {\n  if (!s) return null;\n  s = String(s).trim();\n  if (!s) return null;\n  if (/^\\d{4}-\\d{2}-\\d{2}/.test(s)) return s.slice(0, 10);\n  const m = s.match(/^(\\d{1,2})[\\/\\-](\\d{1,2})[\\/\\-](\\d{4})/);\n  if (m) {\n    const dd = m[1].padStart(2, '0');\n    const mm = m[2].padStart(2, '0');\n    const yyyy = m[3];\n    return `${yyyy}-${mm}-${dd}`;\n  }\n  return null;\n}\n\nfunction toNum(v) {\n  if (v === null || v === undefined || v === '') return null;\n  const n = Number(String(v).replace(/[, ]/g, ''));\n  return Number.isFinite(n) ? n : null;\n}\n\nconst pull_date = new Date().toISOString();\nconst input = $input.all();\nconst seen = new Map();\nlet warnedKeys = false;\n\nfor (const it of input) {\n  const r = it.json || {};\n  const keys = Object.keys(r);\n  if (!warnedKeys) {\n    const missing = Object.keys(aliases).filter(k => !lookup(keys, k));\n    if (missing.length) console.warn('Missing TEC columns:', missing.join(', '));\n    warnedKeys = true;\n  }\n  const k_pid    = lookup(keys, 'project_id');\n  const k_dev    = lookup(keys, 'developer');\n  const k_plant  = lookup(keys, 'plant_type');\n  const k_mw     = lookup(keys, 'mw');\n  const k_date   = lookup(keys, 'connection_date');\n  const k_status = lookup(keys, 'status');\n  const project_id = k_pid ? String(r[k_pid]).trim() : null;\n  if (!project_id) continue;\n  seen.set(project_id, {\n    json: {\n      pull_date,\n      project_id,\n      developer:       k_dev    ? String(r[k_dev]).trim() : null,\n      plant_type:      k_plant  ? String(r[k_plant]).trim() : null,\n      mw:              toNum(k_mw ? r[k_mw] : null),\n      connection_date: toIsoDate(k_date ? r[k_date] : null),\n      status:          k_status ? String(r[k_status]).trim() : null,\n      raw:             r\n    }\n  });\n}\nreturn Array.from(seen.values());\n"
+      },
+      "id": "24",
+      "name": "Map columns with aliases",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1184,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "tableId": "tec_snapshots",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "pull_date",
+              "fieldValue": "={{ $json.pull_date }}"
+            },
+            {
+              "fieldId": "project_id",
+              "fieldValue": "={{ $json.project_id }}"
+            },
+            {
+              "fieldId": "developer",
+              "fieldValue": "={{ $json.developer }}"
+            },
+            {
+              "fieldId": "plant_type",
+              "fieldValue": "={{ $json.plant_type }}"
+            },
+            {
+              "fieldId": "mw",
+              "fieldValue": "={{ $json.mw }}"
+            },
+            {
+              "fieldId": "connection_date",
+              "fieldValue": "={{ $json.connection_date }}"
+            },
+            {
+              "fieldId": "status",
+              "fieldValue": "={{ $json.status }}"
+            },
+            {
+              "fieldId": "raw",
+              "fieldValue": "={{ $json.raw }}"
+            }
+          ]
+        }
+      },
+      "id": "25",
+      "name": "Insert TEC snapshot rows (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        304,
+        864
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "C1RfCbjjCKnwXtvJ",
+          "name": "Supabase BESS"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://REPLACE_WITH_YOUR_PROJECT.supabase.co/rest/v1/rpc/diff_latest_against_previous",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "=REPLACE_WITH_YOUR_SUPABASE_SERVICE_ROLE_KEY"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer REPLACE_WITH_YOUR_SUPABASE_SERVICE_ROLE_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {}
+      },
+      "id": "26",
+      "name": "Diff vs previous pull (RPC)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        528,
+        864
+      ],
+      "executeOnce": true,
+      "notes": "Native Supabase node has no SQL/RPC operation, so this stays HTTP. The RPC function diff_latest_against_previous() is created by 0001_initial.sql."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Stage 3 \u2014 deterministic keyword filter.\n// Keep where plant_type matches battery/storage/BESS, AND connection_date\n// falls in the configured COD window. Drop everything else. NO LLM.\n\nconst items = $input.all();\nconst FROM = '2027-01-01';\nconst TO   = '2035-12-31';\nconst from = new Date(FROM).getTime();\nconst to   = new Date(TO).getTime();\nconst rx   = /battery|storage|bess/i;\n\nconst kept = [];\nfor (const it of items) {\n  const r = it.json;\n  // RPC returns an array; if n8n auto-splits we get items, otherwise we get one wrapper\n  const candidates = Array.isArray(r) ? r : (Array.isArray(r.rows) ? r.rows : [r]);\n  for (const row of candidates) {\n    if (!row || !row.developer) continue;\n    if (!rx.test(row.plant_type || '')) continue;\n    const cod = row.connection_date ? new Date(row.connection_date).getTime() : NaN;\n    if (isNaN(cod) || cod < from || cod > to) continue;\n    kept.push({ json: row });\n  }\n}\nreturn kept;"
+      },
+      "id": "30",
+      "name": "Filter: BESS + COD 2027-2035",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Cap the in-flight enrichment batch at ENRICHMENT_BATCH_CAP.\n// Items past the cap are returned with `_overflow: true`.\n\nconst CAP = 10;\nconst items = $input.all();\nconst out = [];\nfor (let i = 0; i < items.length; i++) {\n  out.push({ json: { ...items[i].json, _overflow: i >= CAP } });\n}\nreturn out;"
+      },
+      "id": "31",
+      "name": "Cap at 10 / queue overflow",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        1056
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json._overflow }}",
+                    "rightValue": false,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    },
+                    "id": "d85e0123-bc95-46f4-8117-e1293fe6769b"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "in batch"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json._overflow }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    },
+                    "id": "85641950-f604-4d1b-b3b9-9b4e5f86c8cc"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "overflow"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "32",
+      "name": "Switch: in-batch vs overflow",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        752,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.clay.com/v3/sources/webhook/REPLACE_WITH_YOUR_CLAY_WEBHOOK_ID",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ project_id: $json.project_id, developer: $json.developer, mw: $json.mw, connection_date: $json.connection_date, tec_status: $json.status, _run_id: $execution.id, _pull_date: $now.toISO() }) }}",
+        "options": {}
+      },
+      "id": "40",
+      "name": "POST to Clay (BESS_developers)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "tableId": "enrichment_queue",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "project_id",
+              "fieldValue": "={{ $json.project_id }}"
+            },
+            {
+              "fieldId": "developer",
+              "fieldValue": "={{ $json.developer }}"
+            },
+            {
+              "fieldId": "mw",
+              "fieldValue": "={{ $json.mw }}"
+            },
+            {
+              "fieldId": "connection_date",
+              "fieldValue": "={{ $json.connection_date }}"
+            }
+          ]
+        }
+      },
+      "id": "41",
+      "name": "Queue overflow (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        960,
+        1040
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "C1RfCbjjCKnwXtvJ",
+          "name": "Supabase BESS"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Demo override \u2014 skip TEC fetch + diff. Hand a fixed list of developers\n// directly to the Clay POST so the demo has a deterministic path that\n// doesn't depend on the live NESO endpoint.\n\nreturn [\n  { json: { project_id: 'TEC-2026-0701', developer: 'Zenob\u0113 Energy Limited', mw: 350, connection_date: '2028-04-30', status: 'Offered' } },\n  { json: { project_id: 'TEC-2026-0702', developer: 'Carlton Power',         mw: 500, connection_date: '2029-08-15', status: 'Offered' } },\n  { json: { project_id: 'TEC-2026-0703', developer: 'NatPower UK',           mw: 440, connection_date: '2028-11-30', status: 'Offered' } },\n  { json: { project_id: 'TEC-2026-0704', developer: 'Eku Energy',            mw: 200, connection_date: '2029-03-01', status: 'Offered' } }\n];"
+      },
+      "id": "50",
+      "name": "Demo seed (hardcoded devs)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a1",
+              "name": "developer",
+              "value": "={{ $json.body?.developer || $json.developer }}",
+              "type": "string"
+            },
+            {
+              "id": "a2",
+              "name": "project_id",
+              "value": "={{ $json.body?.project_id || $json.project_id }}",
+              "type": "string"
+            },
+            {
+              "id": "a3",
+              "name": "mw",
+              "value": "={{ Number($json.body?.mw || $json.mw) || 0 }}",
+              "type": "number"
+            },
+            {
+              "id": "a4",
+              "name": "connection_date",
+              "value": "={{ $json.body?.connection_date || $json.connection_date }}",
+              "type": "string"
+            },
+            {
+              "id": "a5",
+              "name": "tec_status",
+              "value": "={{ $json.body?.tec_status || $json.tec_status }}",
+              "type": "string"
+            },
+            {
+              "id": "a6",
+              "name": "domain",
+              "value": "={{ (() => { const d = $json.body?.domain || $json.domain || ''; const cd = $json.body?.company_domain || $json.company_domain || ''; const isJunk = (s) => !s || /gov\\.uk|companieshouse/i.test(s); return isJunk(d) ? cd : d; })() }}",
+              "type": "string"
+            },
+            {
+              "id": "a7",
+              "name": "linkedin_url",
+              "value": "={{ $json.body?.linkedin_url || $json.linkedin_url || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "a8",
+              "name": "news_count",
+              "value": "={{ Number($json.body?.news_count || $json.news_count) || 0 }}",
+              "type": "number"
+            },
+            {
+              "id": "a9",
+              "name": "news_hook",
+              "value": "={{ $json.body?.news_hook || $json.news_hook || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "a10",
+              "name": "news_articles",
+              "value": "={{ (() => { const r = $json.body?.news_articles ?? $json.news_articles; if (Array.isArray(r)) return r; if (typeof r === 'string') { try { return JSON.parse(r); } catch (e) { return []; } } return []; })() }}",
+              "type": "array"
+            },
+            {
+              "id": "a11",
+              "name": "news_confidence",
+              "value": "={{ $json.body?.news_confidence || $json.news_confidence || 'none' }}",
+              "type": "string"
+            },
+            {
+              "id": "a12",
+              "name": "tec_entries_count",
+              "value": "={{ Number($json.body?.tec_entries_count || $json.tec_entries_count) || 1 }}",
+              "type": "number"
+            },
+            {
+              "id": "a13",
+              "name": "clay_record_url",
+              "value": "={{ $json.body?.clay_record_url || $json.clay_record_url || '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "60",
+      "name": "Receive enriched row (from Clay)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        528,
+        1424
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.ted.europa.eu/v3/notices/search",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-API-Key",
+              "value": "=REPLACE_WITH_YOUR_TED_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: `(buyer-name=\\\"${$json.developer}\\\" OR contractor-name=\\\"${$json.developer}\\\") AND (classification-cpv=09310000 OR classification-cpv=31682500 OR classification-cpv=31682530)`, limit: 10, fields: ['publication-number', 'notice-title', 'links'] }) }}",
+        "options": {}
+      },
+      "id": "61",
+      "name": "TED tender search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        752,
+        1424
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Stage 5 scoring \u2014 Clay-driven news + n8n TED.\n// News research now happens in Clay (Claygent) and arrives as structured fields.\n// n8n only does TED + scores deterministically.\n\nconst KEYWORDS = ['BESS', 'battery storage', 'energy storage', 'MWh', 'GWh', 'construction', 'commissioning', 'grid connection'];\n\nfunction safeRead(nodeName, fallback) {\n  try { return $(nodeName).first()?.json ?? fallback; }\n  catch (e) { return fallback; }\n}\n\nconst row = safeRead('Receive enriched row (from Clay)', {});\n\n// TED tender data (n8n HTTP)\nconst tedBody = safeRead('TED tender search', {});\nconst tedNotices = Array.isArray(tedBody.notices) ? tedBody.notices : [];\nconst tedSources = tedNotices.slice(0, 10).map(n => ({\n  type: 'ted',\n  url: (n.links && (n.links.html || n.links.xml)) || `https://ted.europa.eu/udl?uri=TED:NOTICE:${n['publication-number']}`,\n  snippet: n['notice-title'] || '',\n  matched_keywords: KEYWORDS.filter(k => (n['notice-title'] || '').toLowerCase().includes(k.toLowerCase()))\n}));\n\n// News data (from Clay Claygent \u2014 already filtered for relevance)\nconst newsCount = Number(row.news_count || 0);\nconst newsHook = String(row.news_hook || '');\nconst newsConfidence = String(row.news_confidence || 'none');\nconst newsArticles = Array.isArray(row.news_articles) ? row.news_articles : [];\nconst newsSources = newsArticles.slice(0, 10).map(a => ({\n  type: 'news',\n  url: a.url || '',\n  snippet: a.title || a.one_line_summary || '',\n  date: a.date || '',\n  matched_keywords: []\n}));\n\nconst tedScore  = tedSources.length * 2;\nconst newsScore = newsCount;\nconst confirmation_score = tedScore + newsScore;\nconst confirmation_sources = [...tedSources, ...newsSources];\n\nreturn [{\n  json: {\n    ...row,\n    confirmation_score,\n    confirmation_sources,\n    _ted_count: tedSources.length,\n    _news_count: newsCount,\n    _news_hook: newsHook,\n    _news_confidence: newsConfidence\n  }\n}];\n"
+      },
+      "id": "65",
+      "name": "Score confirmation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        1792
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "version": 2,
+                  "leftValue": "",
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "combinator": "or",
+                "conditions": [
+                  {
+                    "leftValue": "={{ ($json._news_count >= 2) || ($json._ted_count >= 1 && $json._news_count >= 1) }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "tier 1"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "version": 2,
+                  "leftValue": "",
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.confirmation_score }}",
+                    "rightValue": 1,
+                    "operator": {
+                      "type": "number",
+                      "operation": "gte"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "tier 2"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "version": 2,
+                  "leftValue": "",
+                  "caseSensitive": false,
+                  "typeValidation": "loose"
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ ($json.developer || '').length > 0 && Number($json.mw) > 0 }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "tier 3"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "70",
+      "name": "Switch: route by tier",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        512,
+        1872
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst reason = r._news_count >= 2 \n  ? `${r._news_count} news mentions confirm active BESS development.`\n  : `${r._ted_count} TED tender(s) + ${r._news_count} news mention(s) \u2014 multi-source confirmation.`;\nconst hook = (r._news_hook && r._news_hook.length > 10)\n  ? r._news_hook\n  : `Saw ${r.developer} announced battery storage activity recently \u2014 most BMS specs lock 6-18 months before EPC selection. Worth a 15-min benchmark from 3 UK developers at your stage?`;\nreturn [{ json: { ...r, tier: 'tier_1', tier_reason: reason, suggested_hook: hook, fired_at: new Date().toISOString() } }];"
+      },
+      "id": "80",
+      "name": "Build Tier 1 Slack payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        752,
+        1856
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://hooks.slack.com/services/REPLACE_WITH_YOUR_SLACK_WEBHOOK_URL",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ blocks: [\n  { type: 'header',  text: { type: 'plain_text', text: `\ud83d\udea8 TIER 1 \u2014 ${$json.developer}`, emoji: true } },\n  { type: 'section', fields: [\n    { type: 'mrkdwn', text: `*Project capacity*\\n${$json.mw} MW` },\n    { type: 'mrkdwn', text: `*Connection date*\\n${$json.connection_date}` },\n    { type: 'mrkdwn', text: `*TEC project ID*\\n\\`${$json.project_id}\\`` },\n    { type: 'mrkdwn', text: `*Confirmation score*\\n${$json.confirmation_score} (${$json.confirmation_sources.length} sources)` }\n  ] },\n  { type: 'section', text: { type: 'mrkdwn', text: `*Why Tier 1:* ${$json.tier_reason}` } },\n  { type: 'section', text: { type: 'mrkdwn', text: `*\u270f\ufe0f Cold pitch (BMS vendor \u2192 VP Project Development):*\\n>${$json.suggested_hook}` } },\n  { type: 'section', text: { type: 'mrkdwn', text: `*\ud83d\ude80 Action:* get this in front of a contact in <24h. Sequence + LinkedIn dual-channel.` } },\n  { type: 'actions', elements: [\n    { type: 'button', text: { type: 'plain_text', text: '\ud83d\udd0d NESO record', emoji: true }, url: `https://www.google.com/search?q=${encodeURIComponent('site:neso.energy \"' + $json.developer + '\"')}`, style: 'primary' },\n    { type: 'button', text: { type: 'plain_text', text: '\ud83d\udcf0 News', emoji: true }, url: `https://news.google.com/search?q=${encodeURIComponent('\"' + $json.developer + '\" battery storage UK')}` },\n    { type: 'button', text: { type: 'plain_text', text: '\ud83d\udccb Companies House', emoji: true }, url: `https://find-and-update.company-information.service.gov.uk/search/companies?q=${encodeURIComponent($json.developer)}` },\n    ...(($json.clay_record_url) ? [{ type: 'button', text: { type: 'plain_text', text: '\ud83e\uddea Clay', emoji: true }, url: $json.clay_record_url }] : [])\n  ] },\n  ...(($json.confirmation_sources && $json.confirmation_sources.length > 0) ? [\n    { type: 'section', text: { type: 'mrkdwn', text: `*Sources (${$json.confirmation_sources.length}):*` } },\n    { type: 'actions', elements: $json.confirmation_sources.slice(0, 5).map((s, i) => ({ type: 'button', text: { type: 'plain_text', text: `${s.type === 'ted' ? '\ud83d\udcc4 TED ' : '\ud83d\udcf0 News '}${i + 1}`, emoji: true }, url: s.url })) }\n  ] : [])\n] }) }}",
+        "options": {}
+      },
+      "id": "81",
+      "name": "Slack \u2014 Tier 1 message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        1792
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst reason = r._news_count >= 1\n  ? `${r._news_count} news mention(s) \u2014 single-source confirmation.`\n  : `${r._ted_count} TED tender hit, no news yet \u2014 early signal.`;\nconst hook = (r._news_hook && r._news_hook.length > 10)\n  ? r._news_hook\n  : `Saw ${r.developer}'s TED tender activity for BESS components \u2014 by the time public RFPs land, BMS spec is usually fixed. Best window for input is now. Worth a 15-min benchmark from 3 UK developers?`;\nreturn [{ json: { ...r, tier: 'tier_2', tier_reason: reason, suggested_hook: hook, fired_at: new Date().toISOString() } }];"
+      },
+      "id": "82",
+      "name": "Build Tier 2 Slack payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        752,
+        2192
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://hooks.slack.com/services/REPLACE_WITH_YOUR_SLACK_WEBHOOK_URL",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ blocks: [\n  { type: 'header',  text: { type: 'plain_text', text: `\ud83d\udd0b TIER 2 \u2014 ${$json.developer}`, emoji: true } },\n  { type: 'section', fields: [\n    { type: 'mrkdwn', text: `*Capacity*\\n${$json.mw} MW` },\n    { type: 'mrkdwn', text: `*Connection*\\n${$json.connection_date}` },\n    { type: 'mrkdwn', text: `*Score*\\n${$json.confirmation_score}` },\n    { type: 'mrkdwn', text: `*TEC ID*\\n\\`${$json.project_id}\\`` }\n  ] },\n  { type: 'section', text: { type: 'mrkdwn', text: `${$json.tier_reason}` } },\n  { type: 'section', text: { type: 'mrkdwn', text: `*\u270f\ufe0f Cold pitch:*\\n>${$json.suggested_hook}` } },\n  { type: 'actions', elements: [\n    { type: 'button', text: { type: 'plain_text', text: '\ud83d\udd0d NESO record', emoji: true }, url: `https://www.google.com/search?q=${encodeURIComponent('site:neso.energy \"' + $json.developer + '\"')}` },\n    { type: 'button', text: { type: 'plain_text', text: '\ud83d\udccb Companies House', emoji: true }, url: `https://find-and-update.company-information.service.gov.uk/search/companies?q=${encodeURIComponent($json.developer)}` },\n    ...(($json.confirmation_sources || []).slice(0, 3).map((s, i) => ({ type: 'button', text: { type: 'plain_text', text: `${s.type === 'ted' ? '\ud83d\udcc4 TED ' : '\ud83d\udcf0 News '}${i + 1}`, emoji: true }, url: s.url })))\n  ] }\n] }) }}",
+        "options": {}
+      },
+      "id": "83",
+      "name": "Slack \u2014 Tier 2 message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        2112
+      ]
+    },
+    {
+      "parameters": {
+        "tableId": "fired_signals",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "developer",
+              "fieldValue": "={{ $json.developer }}"
+            },
+            {
+              "fieldId": "tier",
+              "fieldValue": "tier_1"
+            },
+            {
+              "fieldId": "confirmation_score",
+              "fieldValue": "={{ $json.confirmation_score }}"
+            },
+            {
+              "fieldId": "confirmation_sources",
+              "fieldValue": "={{ $json.confirmation_sources }}"
+            },
+            {
+              "fieldId": "tec_project_id",
+              "fieldValue": "={{ $json.project_id }}"
+            },
+            {
+              "fieldId": "mw",
+              "fieldValue": "={{ $json.mw }}"
+            },
+            {
+              "fieldId": "connection_date",
+              "fieldValue": "={{ $json.connection_date }}"
+            },
+            {
+              "fieldId": "slack_channel",
+              "fieldValue": "#signal-detection"
+            }
+          ]
+        }
+      },
+      "id": "90",
+      "name": "Log fired_signal Tier 1 (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        960,
+        1936
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "C1RfCbjjCKnwXtvJ",
+          "name": "Supabase BESS"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "tableId": "fired_signals",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "developer",
+              "fieldValue": "={{ $json.developer }}"
+            },
+            {
+              "fieldId": "tier",
+              "fieldValue": "tier_2"
+            },
+            {
+              "fieldId": "confirmation_score",
+              "fieldValue": "={{ $json.confirmation_score }}"
+            },
+            {
+              "fieldId": "confirmation_sources",
+              "fieldValue": "={{ $json.confirmation_sources }}"
+            },
+            {
+              "fieldId": "tec_project_id",
+              "fieldValue": "={{ $json.project_id }}"
+            },
+            {
+              "fieldId": "mw",
+              "fieldValue": "={{ $json.mw }}"
+            },
+            {
+              "fieldId": "connection_date",
+              "fieldValue": "={{ $json.connection_date }}"
+            },
+            {
+              "fieldId": "slack_channel",
+              "fieldValue": "#signal-detection"
+            }
+          ]
+        }
+      },
+      "id": "91",
+      "name": "Log fired_signal Tier 2 (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        960,
+        2272
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "C1RfCbjjCKnwXtvJ",
+          "name": "Supabase BESS"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const r = $input.first().json;\nconst hook = `Noticed ${r.developer}'s TEC entry \u2014 ${r.mw}MW battery storage, COD ${r.connection_date}. Most developers we work with at the scoping stage haven't started BMS conversations yet \u2014 best window to influence spec before EPC selection narrows it. Open to a 15-min look at how 3 UK developers structured theirs?`;\nreturn [{ json: { ...r, tier: 'tier_3', tier_reason: 'TEC-only \u2014 pre-market signal, no public news or TED tenders yet.', suggested_hook: hook, fired_at: new Date().toISOString() } }];"
+      },
+      "id": "84",
+      "name": "Build Tier 3 Slack payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        752,
+        2544
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/REPLACE_WITH_YOUR_SLACK_WEBHOOK_URL",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ blocks: [\n  { type: 'header',  text: { type: 'plain_text', text: `\ud83d\udfe6 TIER 3 \u2014 ${$json.developer}`, emoji: true } },\n  { type: 'section', fields: [\n    { type: 'mrkdwn', text: `*Capacity*\\n${$json.mw} MW` },\n    { type: 'mrkdwn', text: `*Connection*\\n${$json.connection_date}` },\n    { type: 'mrkdwn', text: `*TEC ID*\\n\\`${$json.project_id}\\`` },\n    { type: 'mrkdwn', text: `*Status*\\n${$json.tec_status}` }\n  ] },\n  { type: 'section', text: { type: 'mrkdwn', text: `*Pre-market signal* \u2014 TEC entry exists but no UK news or TED tenders yet. First-mover opportunity for cold outreach.` } },\n  { type: 'section', text: { type: 'mrkdwn', text: `*\u270f\ufe0f Cold pitch (BMS vendor \u2192 VP Project Development):*\\n>${$json.suggested_hook}` } },\n  { type: 'actions', elements: [\n    { type: 'button', text: { type: 'plain_text', text: '\ud83d\udd0d NESO record', emoji: true }, url: `https://www.google.com/search?q=${encodeURIComponent('site:neso.energy \"' + $json.developer + '\"')}`, style: 'primary' },\n    { type: 'button', text: { type: 'plain_text', text: '\ud83d\udccb Companies House', emoji: true }, url: `https://find-and-update.company-information.service.gov.uk/search/companies?q=${encodeURIComponent($json.developer)}` }\n  ] }\n] }) }}",
+        "options": {}
+      },
+      "id": "85",
+      "name": "Slack \u2014 Tier 3 message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        2464
+      ]
+    },
+    {
+      "parameters": {
+        "tableId": "fired_signals",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "developer",
+              "fieldValue": "={{ $json.developer }}"
+            },
+            {
+              "fieldId": "tier",
+              "fieldValue": "tier_3"
+            },
+            {
+              "fieldId": "confirmation_score",
+              "fieldValue": "={{ $json.confirmation_score }}"
+            },
+            {
+              "fieldId": "confirmation_sources",
+              "fieldValue": "={{ $json.confirmation_sources }}"
+            },
+            {
+              "fieldId": "tec_project_id",
+              "fieldValue": "={{ $json.project_id }}"
+            },
+            {
+              "fieldId": "mw",
+              "fieldValue": "={{ $json.mw }}"
+            },
+            {
+              "fieldId": "connection_date",
+              "fieldValue": "={{ $json.connection_date }}"
+            },
+            {
+              "fieldId": "slack_channel",
+              "fieldValue": "#signal-detection"
+            }
+          ]
+        }
+      },
+      "id": "92",
+      "name": "Log fired_signal Tier 3 (Supabase)",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        960,
+        2624
+      ],
+      "credentials": {
+        "supabaseApi": {
+          "id": "C1RfCbjjCKnwXtvJ",
+          "name": "Supabase BESS"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Cron Trigger (Mondays 06:00 UTC)": {
+      "main": [
+        [
+          {
+            "node": "Resolve TEC datapackage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger (demo)": {
+      "main": [
+        [
+          {
+            "node": "Resolve TEC datapackage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Demo Override (hardcoded devs)": {
+      "main": [
+        [
+          {
+            "node": "Demo seed (hardcoded devs)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve TEC datapackage": {
+      "main": [
+        [
+          {
+            "node": "Pick latest CSV resource",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick latest CSV resource": {
+      "main": [
+        [
+          {
+            "node": "Download TEC CSV (binary)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download TEC CSV (binary)": {
+      "main": [
+        [
+          {
+            "node": "Extract From File (CSV)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract From File (CSV)": {
+      "main": [
+        [
+          {
+            "node": "Map columns with aliases",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map columns with aliases": {
+      "main": [
+        [
+          {
+            "node": "Insert TEC snapshot rows (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert TEC snapshot rows (Supabase)": {
+      "main": [
+        [
+          {
+            "node": "Diff vs previous pull (RPC)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Diff vs previous pull (RPC)": {
+      "main": [
+        [
+          {
+            "node": "Filter: BESS + COD 2027-2035",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter: BESS + COD 2027-2035": {
+      "main": [
+        [
+          {
+            "node": "Cap at 10 / queue overflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cap at 10 / queue overflow": {
+      "main": [
+        [
+          {
+            "node": "Switch: in-batch vs overflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch: in-batch vs overflow": {
+      "main": [
+        [
+          {
+            "node": "POST to Clay (BESS_developers)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue overflow (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Demo seed (hardcoded devs)": {
+      "main": [
+        [
+          {
+            "node": "POST to Clay (BESS_developers)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clay Webhook (enriched return)": {
+      "main": [
+        [
+          {
+            "node": "Receive enriched row (from Clay)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Receive enriched row (from Clay)": {
+      "main": [
+        [
+          {
+            "node": "TED tender search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TED tender search": {
+      "main": [
+        [
+          {
+            "node": "Score confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score confirmation": {
+      "main": [
+        [
+          {
+            "node": "Switch: route by tier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch: route by tier": {
+      "main": [
+        [
+          {
+            "node": "Build Tier 1 Slack payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Tier 2 Slack payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Tier 3 Slack payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Tier 1 Slack payload": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Tier 1 message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log fired_signal Tier 1 (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Tier 2 Slack payload": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Tier 2 message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log fired_signal Tier 2 (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Tier 3 Slack payload": {
+      "main": [
+        [
+          {
+            "node": "Slack \u2014 Tier 3 message",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Log fired_signal Tier 3 (Supabase)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "pinData": {},
+  "meta": {
+    "instanceId": "REPLACE_WITH_YOUR_N8N_INSTANCE_ID"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "_comment": "TIER 2 message — confirmed but lower-confidence BESS signal. Sent when confirmation_score >= 1 AND below tier 1 threshold. Lighter tone, fewer buttons. Designed to be triaged in batches rather than acted on immediately.",
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": ":battery: TIER 2 — {{ $json.developer }}",
+        "emoji": true
+      }
+    },
+    {
+      "type": "section",
+      "fields": [
+        {
+          "type": "mrkdwn",
+          "text": "*Capacity*\n{{ $json.mw }} MW"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Connection*\n{{ $json.connection_date }}"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Score*\n{{ $json.confirmation_score }}"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*TEC ID*\n`{{ $json.tec_project_id }}`"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "Confirmed by {{ $json.confirmation_sources.length }} public source(s). Worth a sequence touch this week."
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": { "type": "plain_text", "text": "Source", "emoji": true },
+          "url": "{{ $json.confirmation_sources[0].url }}"
+        },
+        {
+          "type": "button",
+          "text": { "type": "plain_text", "text": "Clay record", "emoji": true },
+          "url": "{{ $json.clay_record_url }}"
+        }
+      ]
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": ":id: `{{ $json.signal_id }}`"
+        }
+      ]
+    }
+  ]
+}

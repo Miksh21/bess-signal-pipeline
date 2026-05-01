@@ -1,0 +1,48 @@
+# Secrets — never commit
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+package-lock.json
+
+# n8n local
+.n8n/
+n8n-data/
+*.sqlite
+*.sqlite-journal
+
+# Supabase local
+supabase/.branches/
+supabase/.temp/
+supabase/seed/.cache/
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Build / runtime
+dist/
+build/
+*.log
+
+# Test artifacts
+coverage/
+.nyc_output/
+
+# Local scratch
+scratch/
+tmp/
+
+# Local-only reference (real values for the user, not for git)
+.local-info.md

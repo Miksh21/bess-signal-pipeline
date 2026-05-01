@@ -1,0 +1,71 @@
+{
+  "_comment": "TIER 1 message — high-confidence BESS signal. Sent when confirmation_score >= 3 OR (multi-TEC AND any news hit with >=1 keyword). The {{ }} placeholders are n8n expressions that get interpolated by the Slack node — do NOT escape them.",
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": ":rotating_light: TIER 1 — {{ $json.developer }}",
+        "emoji": true
+      }
+    },
+    {
+      "type": "section",
+      "fields": [
+        {
+          "type": "mrkdwn",
+          "text": "*Project capacity*\n{{ $json.mw }} MW"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Connection date*\n{{ $json.connection_date }}"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*TEC project ID*\n`{{ $json.tec_project_id }}`"
+        },
+        {
+          "type": "mrkdwn",
+          "text": "*Confirmation score*\n{{ $json.confirmation_score }}  ({{ $json.confirmation_sources.length }} sources)"
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Why Tier 1:* {{ $json.tier_reason }}\n\n*Action:* this developer should be in front of {{ $json.developer }} contact in <24h. Sequence + LinkedIn dual-channel."
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": { "type": "plain_text", "text": "TEC register entry", "emoji": true },
+          "url": "https://www.neso.energy/data-portal/tec-register",
+          "style": "primary"
+        },
+        {
+          "type": "button",
+          "text": { "type": "plain_text", "text": "First confirmation source", "emoji": true },
+          "url": "{{ $json.confirmation_sources[0].url }}"
+        },
+        {
+          "type": "button",
+          "text": { "type": "plain_text", "text": "Clay record", "emoji": true },
+          "url": "{{ $json.clay_record_url }}"
+        }
+      ]
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": ":id: `{{ $json.signal_id }}`  •  fired_at {{ $json.fired_at }}"
+        }
+      ]
+    }
+  ]
+}
